@@ -1,6 +1,8 @@
 """Weather platform for MeteoChile."""
 from __future__ import annotations
 
+from typing import Any
+
 from homeassistant.components.weather import (
     Forecast,
     WeatherEntity,
@@ -8,8 +10,8 @@ from homeassistant.components.weather import (
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import UnitOfTemperature
-from homeassistant.core import HomeAssistant
-from homeassistant.helpers.entity import DeviceInfo
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
@@ -36,6 +38,12 @@ class MeteoChileWeatherEntity(CoordinatorEntity[MeteoChileCoordinator], WeatherE
         self._attr_unique_id = f"{coordinator.city_id}_weather"
         self._attr_name = None  # Using device name for entity name
 
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        """Update the state and push the new forecast to subscribers (cards)."""
+        super()._handle_coordinator_update()
+        self.hass.async_create_task(self.async_update_listeners(None))
+
     @property
     def device_info(self) -> DeviceInfo:
         """Return device info."""
@@ -52,20 +60,6 @@ class MeteoChileWeatherEntity(CoordinatorEntity[MeteoChileCoordinator], WeatherE
         if not self.coordinator.data:
             return None
         return self.coordinator.data.get("condition")
-
-    @property
-    def native_temperature(self) -> float | None:
-        """Return the temperature."""
-        if not self.coordinator.data:
-            return None
-        return self.coordinator.data.get("temperature")
-
-    @property
-    def native_templow(self) -> float | None:
-        """Return the minimum temperature."""
-        if not self.coordinator.data:
-            return None
-        return self.coordinator.data.get("templow")
 
     @property
     def supported_features(self) -> WeatherEntityFeature:
@@ -92,17 +86,12 @@ class MeteoChileWeatherEntity(CoordinatorEntity[MeteoChileCoordinator], WeatherE
             )
         return forecasts
 
-    @property
-    def forecast(self) -> list[Forecast] | None:
-        """Return the daily forecast (legacy)."""
-        return self._get_forecast_data()
-
     async def async_forecast_daily(self) -> list[Forecast] | None:
         """Return the daily forecast."""
         return self._get_forecast_data()
 
     @property
-    def extra_state_attributes(self) -> dict[str, any]:
+    def extra_state_attributes(self) -> dict[str, Any]:
         """Return the extra state attributes."""
         attrs = {}
         if self.coordinator.data:

@@ -1,16 +1,17 @@
-"""Config flow for MeteoChile Weather integration."""
+"""Config flow for MeteoChile Forecast integration."""
 from __future__ import annotations
 from typing import Any
 import re
 import html
 import logging
 import voluptuous as vol
+import asyncio
+
 import aiohttp
-import async_timeout
 
 from homeassistant import config_entries
+from homeassistant.config_entries import ConfigFlowResult
 from homeassistant.core import HomeAssistant
-from homeassistant.data_entry_flow import FlowResult
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import DOMAIN, CONF_CITY_ID, CONF_CITY_NAME, API_URL, CITIES
@@ -20,7 +21,7 @@ _LOGGER = logging.getLogger(__name__)
 async def async_fetch_cities(session: aiohttp.ClientSession) -> dict[str, str]:
     """Fetch the list of cities from MeteoChile."""
     try:
-        async with async_timeout.timeout(10):
+        async with asyncio.timeout(10):
             response = await session.get(API_URL)
             response.raise_for_status()
             content = await response.text()
@@ -42,13 +43,13 @@ async def async_fetch_cities(session: aiohttp.ClientSession) -> dict[str, str]:
     return CITIES
 
 class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
-    """Handle a config flow for MeteoChile Weather."""
+    """Handle a config flow for MeteoChile Forecast."""
 
     VERSION = 1
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
-    ) -> FlowResult:
+    ) -> ConfigFlowResult:
         """Handle the initial step."""
         errors: dict[str, str] = {}
         

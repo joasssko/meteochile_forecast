@@ -31,6 +31,7 @@ CITIES = {
     "freirina": "Freirina",
     "vallenar": "Vallenar",
     "serena": "La Serena/Coquimbo",
+    "tololo": "El Tololo",
     "vicuna": "Vicuña",
     "ovalle": "Ovalle",
     "combarbala": "Combarbalá",

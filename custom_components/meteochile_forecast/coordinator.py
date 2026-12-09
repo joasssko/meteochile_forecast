@@ -1,4 +1,4 @@
-"""DataUpdateCoordinator for MeteoChile Weather."""
+"""DataUpdateCoordinator for MeteoChile Forecast."""
 from __future__ import annotations
 
 import logging
@@ -7,13 +7,15 @@ import html
 import json
 from datetime import timedelta, datetime
 
+import asyncio
+
 import aiohttp
-import async_timeout
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN, CONF_CITY_ID, CONF_CITY_NAME, DEFAULT_SCAN_INTERVAL, API_URL
 
@@ -28,26 +30,32 @@ CONDITION_MAP = {
     "parcialaltanoche": "partlycloudy",
     "cubierto": "cloudy",
     "nublado": "cloudy",
+    "nieblacubierto": "fog",
+    "nubladoniebla": "fog",
+    "nubladonieblanoche": "fog",
+    "niebla": "fog",
+    "neblina": "fog",
     "llovizna": "rainy",
     "lluvia_debil": "rainy",
     "chubascos": "rainy",
     "lluvia": "rainy",
+    "lluvianoche": "rainy",
     "lluvia_moderada": "rainy",
-    "lluvia_fuerte": "rainy",
+    "lluvia_fuerte": "pouring",
+    "solparciallluvia": "rainy",
+    "vientolluvia": "rainy",
     "nieve": "snowy",
     "chubascos_nieve": "snowy",
     "vientonieve": "snowy-rainy",
     "lluvianieve": "snowy-rainy",
     "tormenta": "lightning",
     "tormentaelectrica": "lightning",
+    "lluviaelectrica": "lightning-rainy",
     "nieveelectrica": "lightning-rainy",
     "tormentaarena": "exceptional",
     "viento": "windy",
     "viento3": "windy",
-    "nubladoniebla": "fog",
-    "nubladonieblanoche": "fog",
-    "niebla": "fog",
-    "neblina": "fog",
+    "vientonube": "windy-variant",
 }
 
 CONDITION_PRIORITY = [
@@ -74,32 +82,37 @@ def map_condition(icon_name: str) -> str | None:
     name = icon_name.lower().replace(".png", "").strip()
     if name in CONDITION_MAP:
         return CONDITION_MAP[name]
-    
-    # Substring checks
+
+    # Unknown icon: check keywords from the most to the least severe,
+    # so that e.g. "lluvia" wins over "parcial" in a combined icon name.
+    if "tormenta" in name and ("arena" in name or "polvo" in name):
+        return "exceptional"
+    if "electrica" in name or "tormenta" in name:
+        if "lluvia" in name or "nieve" in name or "chubasco" in name:
+            return "lightning-rainy"
+        return "lightning"
+    if "nieve" in name:
+        if "lluvia" in name or "llovizna" in name:
+            return "snowy-rainy"
+        return "snowy"
+    if "lluvia" in name or "llovizna" in name or "chubasco" in name:
+        if "fuerte" in name:
+            return "pouring"
+        return "rainy"
+    if "niebla" in name or "neblina" in name:
+        return "fog"
+    if "viento" in name:
+        if "nub" in name or "cubierto" in name:
+            return "windy-variant"
+        return "windy"
+    if "cubierto" in name or "nublado" in name:
+        return "cloudy"
+    if "parcial" in name or "nubosidad" in name:
+        return "partlycloudy"
     if "despejado" in name:
         if "noche" in name:
             return "clear-night"
         return "sunny"
-    if "parcial" in name or "nubosidad" in name:
-        return "partlycloudy"
-    if "cubierto" in name or "nublado" in name:
-        return "cloudy"
-    if "llovizna" in name or "lluvia" in name or "chubasco" in name:
-        if "nieve" in name:
-            return "snowy-rainy"
-        return "rainy"
-    if "nieve" in name:
-        if "electrica" in name:
-            return "lightning-rainy"
-        return "snowy"
-    if "tormenta" in name:
-        if "arena" in name or "polvo" in name:
-            return "exceptional"
-        return "lightning"
-    if "viento" in name:
-        return "windy"
-    if "niebla" in name or "neblina" in name:
-        return "fog"
     return None
 
 def get_representative_condition(icon_list: list[str]) -> str | None:
@@ -162,16 +175,18 @@ class MeteoChileCoordinator(DataUpdateCoordinator):
     async def _async_update_data(self) -> dict:
         """Fetch data from the endpoint."""
         try:
-            async with async_timeout.timeout(10):
+            async with asyncio.timeout(10):
                 response = await self.session.get(API_URL)
                 response.raise_for_status()
                 content = await response.text()
                 return self._parse_data(content)
                 
-        except aiohttp.ClientError as err:
-            raise UpdateFailed(f"Error communicating with API: {err}")
+        except UpdateFailed:
+            raise
+        except (aiohttp.ClientError, TimeoutError) as err:
+            raise UpdateFailed(f"Error communicating with API: {err}") from err
         except Exception as err:
-            raise UpdateFailed(f"Unexpected error: {err}")
+            raise UpdateFailed(f"Unexpected error: {err}") from err
 
     def _parse_data(self, content: str) -> dict:
         """Parse the JS file content."""
@@ -206,10 +221,13 @@ class MeteoChileCoordinator(DataUpdateCoordinator):
         
         # Parse forecast lists
         forecasts = []
+        # Forecast days start at local midnight; a bare date would be read
+        # as UTC by the frontend and shown one day earlier in Chile.
+        local_tz = dt_util.get_default_time_zone()
         try:
-            start_date = datetime.strptime(fechasql, "%Y-%m-%d")
+            start_date = datetime.strptime(fechasql, "%Y-%m-%d").replace(tzinfo=local_tz)
         except (ValueError, TypeError):
-            start_date = datetime.now()
+            start_date = dt_util.start_of_local_day()
             
         tope = target_city.get("tope", 5)
         temp_list = target_city.get("temperatura", [])
@@ -236,7 +254,7 @@ class MeteoChileCoordinator(DataUpdateCoordinator):
             detailed_description = " / ".join(unescaped_texts)
             
             forecasts.append({
-                "datetime": date_val.strftime("%Y-%m-%d"),
+                "datetime": date_val.isoformat(),
                 "condition": condition,
                 "native_temperature": temp,
                 "native_templow": templow,
@@ -250,20 +268,11 @@ class MeteoChileCoordinator(DataUpdateCoordinator):
         curr_text = target_city.get("texto_resto_dia", "")
         current_text = html.unescape(curr_text) if curr_text else ""
         
-        # Use first forecast day's temperature as current temperature fallback
-        first_temp = None
-        first_templow = None
-        if forecasts:
-            first_temp = forecasts[0]["native_temperature"]
-            first_templow = forecasts[0]["native_templow"]
-            
         result = {
             "city_id": self.city_id,
             "city_name": city_name,
             "condition": current_condition,
             "condition_text": current_text,
-            "temperature": first_temp,
-            "templow": first_templow,
             "forecast": forecasts,
             "redaccion": html.unescape(target_city.get("redaccion", "")),
         }
